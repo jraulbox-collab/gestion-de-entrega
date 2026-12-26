@@ -32,6 +32,7 @@ small{color:#47546b}
 <body>
 <header><div><h1>Gestión de entrega</h1><div id="who"></div></div><button id="out" hidden>Salir</button></header>
 <main id="app"></main>
+<p style="text-align:center"><small id="ready"></small></p>
 <input id="camera" type="file" accept="image/*" capture="environment" hidden>
 <script>
 'use strict';
@@ -190,6 +191,10 @@ function seller(){
   app.append(el('h2',{textContent:'Mis casas'}),list);
 }
 
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('sw.js').catch(()=>{});
+  navigator.serviceWorker.ready.then(()=>{$('#ready').textContent='✓ Lista para abrir sin señal';});
+}
 $('#out').onclick=()=>{user=null;selected=null;render();};
 (async()=>{
   try{db=await open();data=(await tx('config','readonly',(s)=>s.get('main')))||data;
