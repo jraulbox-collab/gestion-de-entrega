@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestión de entrega</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#f3f5f9;color:#14213a}
+header{background:#12448a;color:#fff;padding:18px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+h1{margin:0;font-size:21px}
+h2{font-size:15px;margin:8px 0 0}
+main{max-width:520px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+input,button,.btn{font:inherit;min-height:50px;border-radius:12px;border:1px solid #8b97ad;padding:0 14px;background:#fff;color:#14213a}
+button,.btn{cursor:pointer}
+.btn{display:flex;align-items:center;justify-content:center;text-decoration:none}
+.primary{background:#12448a;border-color:#12448a;color:#fff;font-weight:700}
+.shoot{background:#b8480a;border-color:#b8480a;color:#fff;font-weight:800;font-size:21px;min-height:92px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.card{background:#fff;border-radius:14px;padding:14px}
+.sel{border:3px solid #b8480a}
+.off{background:#e2e6ee}
+.big{font-size:28px;font-weight:800;color:#12448a}
+#map{height:320px;border-radius:14px;background:#e4e9de}
+img.foto{width:100%;max-height:220px;object-fit:cover;border-radius:10px}
+small{color:#47546b}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><div><h1>Gestión de entrega</h1><div id="who"></div></div><button id="out" hidden>Salir</button></header>
+<main id="app"></main>
+<input id="camera" type="file" accept="image/*" capture="environment" hidden>
+<script>
+'use strict';
+// Datos guardados en este celular (IndexedDB). Aún no se comparten entre celulares.
+let db, data = {sellers:[], turn:0}, houses = [], user = null, map = null, watch = null, selected = null;
+const $ = (s) => document.querySelector(s);
+const app = $('#app');
+
+function open(){return new Promise((ok,no)=>{const r=indexedDB.open('gestion-entrega',1);
+  r.onupgradeneeded=()=>{r.result.createObjectStore('config');r.result.createObjectStore('houses',{keyPath:'id'});};
+  r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});}
+function tx(store,mode,fn){return new Promise((ok,no)=>{const t=db.transaction(store,mode);const r=fn(t.objectStore(store));
+  t.oncomplete=()=>ok(r.result);t.onerror=()=>no(t.error);});}
+const saveConfig=()=>tx('config','readwrite',(s)=>s.put(data,'main'));
+const saveHouse=(h)=>tx('houses','readwrite',(s)=>s.put(h));
+
+function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e;}
+function btn(text,cls,fn){return el('button',{textContent:text,className:cls||'',onclick:fn});}
+function field(ph){return el('input',{placeholder:ph});}
+const sellerName=(id)=>(data.sellers.find((s)=>s.id===id)||{}).name||'';
+
+function render(){
+  if(map){map.remove();map=null;}
+  if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null;}
+  app.replaceChildren();
+  $('#out').hidden=!user;
+  $('#who').textContent=user?(user.coord?'Coordinador':user.name):'';
+  if(!user) return login();
+  user.coord?coordinator():seller();
+}
+
+function login(){
+  app.append(el('h2',{textContent:'¿Quién eres?'}),btn('Coordinador','primary',()=>{user={coord:true};render();}));
+  data.sellers.filter((v)=>!v.gone).forEach((v)=>app.append(btn(v.name,'',()=>{user=v;selected=null;render();})));
+}
+
+function nextSeller(){
+  const n=data.sellers.length;
+  for(let k=0;k<n;k++){const i=(data.turn+k)%n;if(!data.sellers[i].off&&!data.sellers[i].gone)return {s:data.sellers[i],i};}
+  return null;
+}
+
+function coordinator(){
+  const next=nextSeller();
+  app.append(el('h2',{textContent:'Vendedores (toca para marcar ausente)'}));
+  const grid=el('div',{className:'row'});
+  let pos=0;const num=new Map(data.sellers.filter((v)=>!v.gone).map((v)=>[v.id,++pos]));
+  data.sellers.forEach((s,i)=>{
+    if(s.gone)return;
+    const count=houses.filter((h)=>h.seller===s.id).length;
+    grid.append(btn(`${num.get(s.id)}. ${s.name} · ${s.off?'ausente':count}`,s.off?'off':(next&&next.i===i?'sel':''),
+      async()=>{s.off=!s.off;await saveConfig();render();}));
+  });
+  app.append(grid);
+  const last=houses[houses.length-1];
+  app.append(el('div',{className:'card'},el('small',{textContent:'Le toca a'}),
+    el('div',{className:'big',textContent:next?`${num.get(next.s.id)}. ${next.s.name}`:'Agrega un vendedor'}),
+    el('small',{textContent:`${houses.length} casas asignadas`+(last?` · última para ${sellerName(last.seller)}`:'')})));
+  const shoot=btn('Tomar foto y asignar','shoot',()=>{if(!nextSeller())return alert('Primero agrega un vendedor presente.');$('#camera').click();});
+  shoot.id='shoot';app.append(shoot);
+  app.append(el('div',{className:'row'},
+    btn('Saltar turno','',async()=>{if(!next)return;data.turn=next.i+1;await saveConfig();render();}),
+    btn('Deshacer última','',async()=>{if(!last||!confirm('¿Borrar la última casa?'))return;
+      houses.pop();await tx('houses','readwrite',(s)=>s.delete(last.id));
+      data.turn=Math.max(0,data.sellers.findIndex((s)=>s.id===last.seller));await saveConfig();render();})));
+  app.append(btn('Exportar a Excel','',exportCsv));
+  app.append(el('h2',{textContent:'Nuevo vendedor'}));
+  const name=field('Nombre');
+  app.append(name,btn('Agregar vendedor','primary',async()=>{
+    const n=name.value.trim();
+    if(!n) return alert('Escribe el nombre.');
+    if(n.toLowerCase()==='coordinador'||data.sellers.some((s)=>!s.gone&&s.name.toLowerCase()===n.toLowerCase())) return alert('Ese nombre ya está en uso.');
+    data.sellers.push({id:Date.now(),name:n,off:false});await saveConfig();render();
+  }));
+  manage();
+}
+
+let editing=null;
+async function move(h,to){h.seller=to;await saveHouse(h);}
+function manage(){
+  const active=data.sellers.filter((v)=>!v.gone);
+  if(!active.length)return;
+  app.append(el('h2',{textContent:'Corregir vendedores y casas'}));
+  const pick=el('select',{},el('option',{value:'',textContent:'Elige un vendedor'}),...active.map((v)=>el('option',{value:v.id,textContent:v.name})));
+  pick.style.minHeight='50px';pick.value=editing||'';
+  pick.onchange=()=>{editing=Number(pick.value)||null;const y=scrollY;render();scrollTo(0,y);};
+  app.append(pick);
+  const v=active.find((x)=>x.id===editing);if(!v)return;
+  const refresh=()=>{const y=scrollY;render();scrollTo(0,y);};
+  const mine=houses.filter((h)=>h.seller===v.id), pending=mine.filter((h)=>!h.visited);
+  const others=active.filter((x)=>x.id!==v.id);
+  const target=(label,fn)=>{const sel=el('select',{},el('option',{value:'',textContent:label}),...others.map((x)=>el('option',{value:x.id,textContent:x.name})));
+    sel.style.minHeight='50px';sel.onchange=async()=>{const x=others.find((o)=>o.id===Number(sel.value));if(x){await fn(x);refresh();}};return sel;};
+  app.append(el('div',{className:'row'},
+    btn('Cambiar nombre','',async()=>{const n=(prompt('Nuevo nombre',v.name)||'').trim();if(!n)return;
+      if(n.toLowerCase()==='coordinador'||active.some((x)=>x!==v&&x.name.toLowerCase()===n.toLowerCase()))return alert('Ese nombre ya está en uso.');
+      v.name=n;await saveConfig();refresh();}),
+    btn('Quitar','',async()=>{if(pending.length)return alert(`${v.name} tiene ${pending.length} casas pendientes. Pásalas primero a otro vendedor.`);
+      if(!confirm(`¿Quitar a ${v.name}?`))return;v.gone=true;editing=null;await saveConfig();refresh();})));
+  if(!others.length||!mine.length)return;
+  if(pending.length) app.append(target(`Pasar las ${pending.length} pendientes a…`,async(x)=>{
+    if(!confirm(`¿Pasar ${pending.length} casas de ${v.name} a ${x.name}?`))return;for(const h of pending)await move(h,x.id);}));
+  mine.forEach((h)=>app.append(el('div',{className:'card'},el('img',{className:'foto',src:h.photo,alt:'Foto de la casa '+h.num,loading:'lazy'}),
+    el('div',{textContent:`Casa #${h.num} · ${h.visited?'Visitada':'Pendiente'}`}),target('Pasar a…',(x)=>move(h,x.id)))));
+}
+
+function shrink(file){return new Promise((ok,no)=>{const img=new Image(),url=URL.createObjectURL(file);
+  img.onload=()=>{const k=Math.min(1,640/Math.max(img.width,img.height));const c=el('canvas',{width:img.width*k,height:img.height*k});
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);ok(c.toDataURL('image/jpeg',0.6));};
+  img.onerror=no;img.src=url;});}
+const position=()=>new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(ok,no,{enableHighAccuracy:true,timeout:20000,maximumAge:0}));
+
+$('#camera').onchange=async(e)=>{
+  const file=e.target.files[0];e.target.value='';if(!file)return;
+  const shoot=$('#shoot');shoot.disabled=true;shoot.textContent='Guardando ubicación…';
+  try{
+    const [photo,pos]=await Promise.all([shrink(file),position()]);
+    const next=nextSeller();
+    const house={id:Date.now(),num:(houses.length?houses[houses.length-1].num:0)+1,seller:next.s.id,photo,
+      lat:pos.coords.latitude,lng:pos.coords.longitude,precision:Math.round(pos.coords.accuracy),visited:false};
+    await saveHouse(house);houses.push(house);data.turn=next.i+1;await saveConfig();
+    alert(`Casa #${house.num} para ${next.s.name} (precisión ±${house.precision} m)`);
+  }catch(err){alert('No se guardó la casa. Activa la ubicación, da permiso y vuelve a intentar.');}
+  render();
+};
+
+function exportCsv(){
+  const safe=(v)=>{let t=String(v);if(/^[=+@]/.test(t))t="'"+t;return '"'+t.replace(/"/g,'""')+'"';};
+  const rows=[['Casa','Vendedor','Estado','Latitud','Longitud','Mapa']].concat(houses.map((h)=>[h.num,sellerName(h.seller),h.visited?'Visitada':'Pendiente',h.lat,h.lng,`https://maps.google.com/?q=${h.lat},${h.lng}`]));
+  const blob=new Blob(['\ufeffsep=;\r\n'+rows.map((r)=>r.map(safe).join(';')).join('\r\n')],{type:'text/csv'});
+  el('a',{href:URL.createObjectURL(blob),download:'gestion-de-entrega.csv'}).click();
+}
+
+function seller(){
+  const mine=houses.filter((h)=>h.seller===user.id);
+  app.append(el('h2',{textContent:`${mine.filter((h)=>!h.visited).length} pendientes de ${mine.length}`}));
+  if(!mine.length) return app.append(el('div',{className:'card',textContent:'Aún no tienes casas asignadas.'}));
+  const h=mine.find((x)=>x.id===selected)||mine.find((x)=>!x.visited)||mine[0];
+  if(window.L){
+    const box=el('div',{id:'map'});app.append(box);
+    map=L.map(box).setView([h.lat,h.lng],17);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+    mine.forEach((x)=>L.circleMarker([x.lat,x.lng],{radius:x.id===h.id?15:11,color:x.id===h.id?'#f28c28':'#fff',weight:3,
+      fillColor:x.visited?'#1d5fbf':'#5b6478',fillOpacity:1}).addTo(map).bindTooltip('#'+x.num,{permanent:true,direction:'top'})
+      .on('click',()=>{selected=x.id;render();}));
+    if(navigator.geolocation){let me=null;watch=navigator.geolocation.watchPosition((p)=>{if(!map)return;const at=[p.coords.latitude,p.coords.longitude];
+      if(me)me.setLatLng(at);else me=L.circleMarker(at,{radius:8,color:'#fff',fillColor:'#e11d48',fillOpacity:1}).addTo(map).bindTooltip('Tú');},()=>{},{enableHighAccuracy:true});}
+  } else app.append(el('div',{className:'card',textContent:'Mapa no disponible sin señal. "Cómo llegar" sigue marcando la casa.'}));
+  app.append(el('div',{className:'card'},el('img',{className:'foto',src:h.photo,alt:'Foto de la casa '+h.num}),
+    el('div',{className:'big',textContent:'Casa #'+h.num}),el('small',{textContent:`${h.visited?'Visitada':'Pendiente'} · ubicación ±${h.precision} m`})));
+  app.append(el('a',{className:'btn primary',textContent:'Cómo llegar',target:'_blank',rel:'noopener',href:`https://www.google.com/maps/dir/?api=1&destination=${h.lat},${h.lng}`}));
+  const set=async(v)=>{h.visited=v;selected=h.id;await saveHouse(h);render();};
+  app.append(el('div',{className:'row'},btn('Pendiente',h.visited?'':'sel',()=>set(false)),btn('Visitada',h.visited?'sel':'',()=>set(true))));
+  const list=el('div',{className:'row'});
+  mine.forEach((x)=>list.append(btn(`#${x.num}${x.visited?' ✓':''}`,x.id===h.id?'sel':'',()=>{selected=x.id;render();})));
+  app.append(el('h2',{textContent:'Mis casas'}),list);
+}
+
+$('#out').onclick=()=>{user=null;selected=null;render();};
+(async()=>{
+  try{db=await open();data=(await tx('config','readonly',(s)=>s.get('main')))||data;
+    houses=await tx('houses','readonly',(s)=>s.getAll());render();}
+  catch(e){app.textContent='Este navegador no permite guardar datos. Ábrelo en Chrome o Safari.';}
+})();
+</script>
+</body>
+</html>
